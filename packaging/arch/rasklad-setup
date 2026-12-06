@@ -891,7 +891,19 @@ def outgoing_is_ours(state, spot, any_link=False):
 
 def recover_widget(state):
   """After a run that stopped midway: settle every recorded step the way the
-  run itself would have."""
+  run itself would have. On an error, say where the hidden folders are."""
+  try:
+    _recover(state)
+  except Refused:
+    raise
+  except BaseException:
+    for entry in (state.get("pending"), state.get("trash")):
+      if entry and os.path.lexists(entry["path"]):
+        say("kept", "bar-widget-link", "stopped by an error; a Rasklad folder is at %s" % entry["path"])
+    raise
+
+
+def _recover(state):
   empty_trash(state)
   pending = state.get("pending")
   if not pending:
@@ -916,7 +928,25 @@ def put_widget(state, before):
   False when something else is there (left as is)."""
   tmp, rec = copy_widget()
   state["pending"] = dict(rec, path=tmp)
-  save_state(state)
+  try:
+    save_state(state)
+  except BaseException:
+    if not remove_folder(tmp, rec):
+      say("kept", "bar-widget-link", "an unused copy; left at %s" % tmp)
+    raise
+  try:
+    return _swap_in(state, before, tmp, rec)
+  except Refused:
+    raise
+  except BaseException:
+    # Stopped by an error (I/O, a full disk): whatever sits at the hidden name
+    # now, a later run settles it from state.json; say where it is meanwhile.
+    if os.path.lexists(tmp):
+      say("kept", "bar-widget-link", "stopped by an error; Rasklad's working folder is at %s" % tmp)
+    raise
+
+
+def _swap_in(state, before, tmp, rec):
   try:
     if before == "missing":
       renameat2(tmp, PLUGIN_LINK, RENAME_NOREPLACE)

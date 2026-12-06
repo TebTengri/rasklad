@@ -128,12 +128,12 @@ mkdir ~/.config/omarchy/plugins/rasklad.layout &&
 загружает) и скопировать заново.
 
 ```
-mv -T ~/.config/omarchy/plugins/rasklad.layout ~/.config/omarchy/plugins/.rasklad.layout.old &&
+mv --update=none-fail -T ~/.config/omarchy/plugins/rasklad.layout ~/.config/omarchy/plugins/.rasklad.layout.old &&
   mkdir ~/.config/omarchy/plugins/rasklad.layout &&
   cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout/. ~/.config/omarchy/plugins/rasklad.layout/
 ```
 
-`mv -T` откажет, если `.rasklad.layout.old` уже есть. Откат — вернуть прежний
+`mv --update=none-fail` откажет, если `.rasklad.layout.old` уже есть. Откат — вернуть прежний
 id в `shell.json` и так же отложить папку `rasklad.layout`. Отложенную папку
 удалите сами, когда убедитесь, что ваших правок в ней нет.
 

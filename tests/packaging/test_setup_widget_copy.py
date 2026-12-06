@@ -478,6 +478,41 @@ class WidgetCopy(Base):
             self.setup.os.fdopen = real_fdopen
         self.assertEqual(self.beside(), [])
 
+    # --- sixth review round ----------------------------------------------------
+
+    def test_an_io_error_on_the_way_back_names_the_hidden_folder(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        (self.plugin / 'RaskladLayout.qml').write_text('// my edit\n')
+        swap = self.setup.renameat2
+        calls = []
+
+        def failing_back(old, new, flags, *dirs):
+            calls.append(old)
+            if len(calls) == 2:
+                raise OSError(5, 'Input/output error', new)
+            swap(old, new, flags, *dirs)
+        self.setup.renameat2 = failing_back
+        state = self.setup.load_state()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(OSError):
+            self.setup.put_widget(state, 'outdated')
+        hidden = [n for n in self.beside() if n.startswith('.')]
+        self.assertEqual(len(hidden), 1)
+        self.assertIn(hidden[0], out.getvalue())
+        self.assertEqual((self.plugin.parent / hidden[0] / 'RaskladLayout.qml').read_text(), '// my edit\n')
+
+    def test_a_full_disk_when_recording_leaves_no_hidden_copy(self):
+        save = self.setup.save_state
+
+        def full(state):
+            raise OSError(28, 'No space left on device')
+        self.setup.save_state = full
+        state = self.setup.new_state()
+        with self.assertRaises(OSError):
+            self.setup.put_widget(state, 'missing')
+        self.setup.save_state = save
+        self.assertEqual(self.beside(), [])
+
     # --- state ----------------------------------------------------------------
 
     def test_state_rejects_bad_widget_records(self):
