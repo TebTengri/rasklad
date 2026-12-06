@@ -606,7 +606,7 @@ def shell_plan(data=None):
 
 # Omarchy 4.6 skips a plugin folder that is a symlink or holds one, so the
 # widget is a plain copy of the packaged folder. SYS-286: a copy is ours only
-# while it is the very folder --install made (its device and inode, recorded)
+# while it is the very folder --install made (its inode, recorded)
 # with exactly the recorded folders and file contents. Nothing is ever removed
 # recursively, and a folder is taken apart only when all of it is ours (the
 # recorded files, or what is left of them); otherwise it stays whole and its
@@ -698,7 +698,10 @@ def same_content(a, b):
 
 
 def same_folder(a, b):
-  return same_content(a, b) and (a["dev"], a["ino"]) == (b["dev"], b["ino"])
+  # The inode, not the device: Btrfs gives a subvolume a new anonymous device
+  # number after a reboot. Everything compared lives in one plugins folder, so
+  # on one file system, where the inode number names the folder.
+  return same_content(a, b) and a["ino"] == b["ino"]
 
 
 def plain_record(rec):
@@ -735,7 +738,7 @@ def remnant_of(path, rec):
   try:
     info = os.fstat(fd)
     dirs, files = [], {}
-    if (info.st_dev, info.st_ino) != (rec["dev"], rec["ino"]) or \
+    if info.st_ino != rec["ino"] or \
        not _scan(fd, "", dirs, files, [WIDGET_MAX_BYTES, WIDGET_MAX_FILES]):
       return False
   except OSError:

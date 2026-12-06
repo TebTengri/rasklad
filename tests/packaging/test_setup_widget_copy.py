@@ -513,6 +513,27 @@ class WidgetCopy(Base):
         self.setup.save_state = save
         self.assertEqual(self.beside(), [])
 
+    # --- seventh review round --------------------------------------------------
+
+    def btrfs_reboot(self):
+        # Btrfs gives a subvolume a new anonymous device number after a reboot.
+        state = self.setup.load_state()
+        state['widget']['dev'] += 1
+        self.setup.save_state(state)
+
+    def test_our_copy_is_still_ours_after_the_device_number_changes(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        self.btrfs_reboot()
+        (self.package / 'RaskladLayout.qml').write_text('// widget 2\n')
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+the widget copy is from an older')
+        code, out = self.install(self.fake)
+        self.assertEqual(code, 0, out)
+        self.assert_our_copy()
+        self.btrfs_reboot()
+        code, out = self.revert()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.beside(), [])
+
     # --- state ----------------------------------------------------------------
 
     def test_state_rejects_bad_widget_records(self):
