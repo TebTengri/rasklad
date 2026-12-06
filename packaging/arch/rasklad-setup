@@ -11,7 +11,8 @@
 #
 # Steps: the double left Alt rule in ~/.config/hypr/bindings.lua; one Hyprland
 # layout with no group toggle in ~/.config/hypr/input.lua (Fcitx switches
-# layouts); the bar widget link in ~/.config/omarchy/plugins and its id in
+# layouts); the bar widget (a copy: Omarchy 4.6 skips links) in
+# ~/.config/omarchy/plugins and its id in
 # ~/.config/omarchy/shell.json; keyboard-us and keyboard-ru in the current Fcitx
 # group. Every file is copied before it is changed (a .rasklad.bak beside it and
 # a private copy under ~/.local/state/rasklad-setup); --revert restores a file
@@ -25,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -179,7 +181,7 @@ def lock_state():
 
 
 def new_state():
-  return {"version": 1, "files": {}, "link": None, "fcitx": None}
+  return {"version": 1, "files": {}, "link": None, "widget": None, "fcitx": None}
 
 
 def load_state():
@@ -194,7 +196,7 @@ def load_state():
     raise Refused("unknown state file: %s" % STATE_FILE)
   # Only paths this tool itself would ever record are trusted.
   bad = Refused("unexpected entry in the state file: %s" % STATE_FILE)
-  if set(state) - {"version", "files", "link", "fcitx", "await_hypr", "hypr_layout", "input_block"} or \
+  if set(state) - {"version", "files", "link", "widget", "fcitx", "await_hypr", "hypr_layout", "input_block"} or \
      not isinstance(state.get("files"), dict):
     raise bad
   if not isinstance(state.get("await_hypr", False), bool):
@@ -212,6 +214,10 @@ def load_state():
        not (isinstance(entry.get("written"), str) and re.fullmatch(r"[0-9a-f]{64}", entry["written"])):
       raise bad
   if state.get("link") not in (None, WIDGET):
+    raise bad
+  # The hash of the widget copy --install made (the link field is from before).
+  wd = state.get("widget")
+  if wd is not None and not (isinstance(wd, str) and re.fullmatch(r"[0-9a-f]{64}", wd)):
     raise bad
   saved = state.get("fcitx")
   items = lambda v: isinstance(v, list) and all(
@@ -593,10 +599,198 @@ def shell_plan(data=None):
   return "missing", new
 
 
+# Omarchy 4.6 skips a plugin folder that is a symlink or holds one, so the
+# widget is a plain copy of the packaged folder. A copy is ours only by its
+# contents: the installed package's widget, or the copy --install recorded.
+WIDGET_MAX_FILES = 64
+WIDGET_MAX_BYTES = 1 << 20
+
+
+def _raise(error):
+  raise error
+
+
+def tree_digest(root):
+  """One hash of a folder's regular files (relative names and contents), read
+  without following any link. None for a link, anything that is not a plain
+  file or folder, an unreadable or oversized tree."""
+  try:
+    if not stat.S_ISDIR(os.lstat(root).st_mode):
+      return None
+    names = []
+    for top, dirs, files in os.walk(root, followlinks=False, onerror=_raise):
+      for name in dirs + files:
+        info = os.lstat(os.path.join(top, name))
+        if stat.S_ISREG(info.st_mode):
+          names.append(os.path.relpath(os.path.join(top, name), root))
+        elif not stat.S_ISDIR(info.st_mode):
+          return None
+      if len(names) > WIDGET_MAX_FILES:
+        return None
+    total = 0
+    digest = hashlib.sha256()
+    for rel in sorted(names):
+      fd = os.open(os.path.join(root, rel), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
+      with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+          return None
+        data = f.read(WIDGET_MAX_BYTES + 1)
+      total += len(data)
+      if total > WIDGET_MAX_BYTES:
+        return None
+      digest.update(rel.encode("utf-8", "surrogateescape") + b"\0" + hashlib.sha256(data).digest())
+    return digest.hexdigest()
+  except OSError:
+    return None
+
+
+def recorded_widget():
+  try:
+    return load_state().get("widget")
+  except Refused:
+    return None
+
+
 def link_state():
+  """ok: our copy of the installed widget. old-link: the symlink an earlier
+  version made. outdated: our copy of an older package. missing: nothing there.
+  other: anything else (the user's own folder or link, an edited copy)."""
   if os.path.islink(PLUGIN_LINK):
-    return "ok" if os.readlink(PLUGIN_LINK) == WIDGET else "other"
-  return "other" if os.path.lexists(PLUGIN_LINK) else "missing"
+    return "old-link" if os.readlink(PLUGIN_LINK) == WIDGET else "other"
+  if not os.path.lexists(PLUGIN_LINK):
+    return "missing"
+  have = tree_digest(PLUGIN_LINK)
+  if have is None:
+    return "other"
+  if have == tree_digest(WIDGET):
+    return "ok"
+  recorded = recorded_widget()
+  return "outdated" if recorded and have == recorded else "other"
+
+
+def aside(path):
+  """Move a folder out of the way under a fresh hidden name beside it (the
+  shell skips dot folders); returns that name. The target is an empty folder
+  made here, which rename may replace."""
+  spot = tempfile.mkdtemp(prefix=".rasklad.layout.old.", dir=os.path.dirname(path))
+  try:
+    os.rename(path, spot)
+  except BaseException:
+    try:
+      os.rmdir(spot)
+    except OSError:
+      pass
+    raise
+  return spot
+
+
+def copy_widget():
+  """A full copy of the packaged widget in a fresh hidden folder beside the
+  target, checked against the package; returns (folder, digest)."""
+  want = tree_digest(WIDGET)
+  if want is None:
+    raise Refused("the packaged widget is missing or unreadable: %s" % WIDGET)
+  plugins = os.path.dirname(PLUGIN_LINK)
+  os.makedirs(plugins, exist_ok=True)
+  tmp = tempfile.mkdtemp(prefix=".rasklad.layout.new.", dir=plugins)
+  try:
+    for top, dirs, files in os.walk(WIDGET, followlinks=False):
+      rel_top = os.path.relpath(top, WIDGET)
+      for name in dirs:
+        os.mkdir(os.path.normpath(os.path.join(tmp, rel_top, name)), 0o755)
+      for name in files:
+        data = read(os.path.join(top, name))
+        if data is None:
+          raise Refused("the packaged widget changed while it was copied; run again")
+        fd = os.open(os.path.normpath(os.path.join(tmp, rel_top, name)),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        with os.fdopen(fd, "wb") as f:
+          f.write(data)
+          f.flush()
+          os.fchmod(f.fileno(), 0o644)
+          os.fsync(f.fileno())
+    os.chmod(tmp, 0o755)
+    if tree_digest(tmp) != want:
+      raise Refused("the packaged widget changed while it was copied; run again")
+  except BaseException:
+    shutil.rmtree(tmp, ignore_errors=True)
+    raise
+  return tmp, want
+
+
+def put_widget(state, before):
+  """Install our copy in place of nothing, the old link or our older copy.
+  False when something else took the place meanwhile (left as is)."""
+  tmp, digest = copy_widget()
+  old = None
+  try:
+    if before == "missing":
+      # Recorded first: a crash before the rename leaves only a record that
+      # --revert reconciles (nothing there).
+      state["widget"] = digest
+      save_state(state)
+    elif before == "old-link":
+      if not (os.path.islink(PLUGIN_LINK) and os.readlink(PLUGIN_LINK) == WIDGET):
+        raise FileExistsError(PLUGIN_LINK)
+      os.unlink(PLUGIN_LINK)
+    elif before == "outdated":
+      old = aside(PLUGIN_LINK)
+      if tree_digest(old) != state.get("widget"):
+        # Edited while waiting: put back untouched.
+        os.rename(old, PLUGIN_LINK)
+        old = None
+        raise FileExistsError(PLUGIN_LINK)
+    if os.path.lexists(PLUGIN_LINK):
+      raise FileExistsError(PLUGIN_LINK)
+    try:
+      # rename(2) fails onto a file or a non-empty folder.
+      os.rename(tmp, PLUGIN_LINK)
+    except OSError as e:
+      if e.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+        raise FileExistsError(PLUGIN_LINK)
+      raise
+    tmp = None
+  except FileExistsError:
+    if before == "missing":
+      state["widget"] = None
+      save_state(state)
+    return False
+  finally:
+    if tmp:
+      shutil.rmtree(tmp, ignore_errors=True)
+    if old:
+      shutil.rmtree(old, ignore_errors=True)
+  state["widget"] = digest
+  state["link"] = None
+  save_state(state)
+  return True
+
+
+def remove_widget(state):
+  """--revert: take away only our link or our copy. True when nothing of ours
+  is left there."""
+  if os.path.islink(PLUGIN_LINK):
+    if state.get("link") and os.readlink(PLUGIN_LINK) == WIDGET:
+      os.unlink(PLUGIN_LINK)
+      say("removed", "bar-widget-link")
+      state["link"] = state["widget"] = None
+      return True
+    say("changed", "bar-widget-link", "not our link any more; left as is")
+    return False
+  if not os.path.lexists(PLUGIN_LINK):
+    state["link"] = state["widget"] = None  # never made (an interrupted install), or removed
+    return True
+  ours = {d for d in (state.get("widget"), tree_digest(WIDGET)) if d}
+  if tree_digest(PLUGIN_LINK) in ours:
+    old = aside(PLUGIN_LINK)
+    if tree_digest(old) in ours:
+      shutil.rmtree(old)
+      say("removed", "bar-widget-link")
+      state["link"] = state["widget"] = None
+      return True
+    os.rename(old, PLUGIN_LINK)  # edited in between: back, untouched
+  say("changed", "bar-widget-link", "the widget folder was edited or is not ours; left as is")
+  return False
 
 
 def fcitx_plan(bus, current=False):
@@ -665,7 +859,15 @@ def check():
     report("legacy", "hyprland-layout", LEGACY_ADVICE)
   else:
     report(state, "hyprland-layout")
-  report(link_state(), "bar-widget-link")
+  link = link_state()
+  if link == "old-link":
+    report("missing", "bar-widget-link", "a link from an older Rasklad, which Omarchy 4.6 skips; run --install")
+  elif link == "outdated":
+    report("missing", "bar-widget-link", "the widget copy is from an older Rasklad package; run --install")
+  elif link == "other":
+    report("other", "bar-widget-link", "another folder or link named rasklad.layout; left as is")
+  else:
+    report(link, "bar-widget-link")
   report(shell_plan()[0], "bar-widget")
   return 0 if ok else 1
 
@@ -996,6 +1198,11 @@ def install(assume_yes, single_layout=False):
   link = link_state()
   if link == "other":
     say("other", "bar-widget-link", "something else is there; left as is")
+  elif link == "ok" and state.get("link"):
+    # A copy made by hand in place of our old link: recorded as ours, so the
+    # next package update finds it outdated instead of someone else's.
+    state["widget"], state["link"] = tree_digest(PLUGIN_LINK), None
+    save_state(state)
   bus = fcitx()
   live = bus["group"]() if bus else None
   group = fcitx_plan(bus, live)
@@ -1012,7 +1219,8 @@ def install(assume_yes, single_layout=False):
   if live and settle_claim(state, live[0], live[1], live[2]):
     save_state(state)
 
-  main_steps = bool(changes) or link == "missing" or group[0] == "missing"
+  replace_widget = link in ("missing", "old-link", "outdated")
+  main_steps = bool(changes) or replace_widget or group[0] == "missing"
   if not main_steps and not layout_change:
     if fault:
       print("Not everything is connected; see the lines above.")
@@ -1023,7 +1231,11 @@ def install(assume_yes, single_layout=False):
     for path, old, new in changes:
       show_diff(path, old, new)
     if link == "missing":
-      print("+ link %s -> %s" % (PLUGIN_LINK, WIDGET))
+      print("+ copy %s -> %s" % (WIDGET, PLUGIN_LINK))
+    elif link == "old-link":
+      print("~ replace the link %s with a copy of %s (Omarchy 4.6 skips links)" % (PLUGIN_LINK, WIDGET))
+    elif link == "outdated":
+      print("~ update the copy %s from %s" % (PLUGIN_LINK, WIDGET))
     if group[0] == "missing":
       print("+ Fcitx group %s: add %s" % (group[1][0], ", ".join(
         sorted(set(ids(group[1][3])) - set(ids(group[1][2]))))))
@@ -1079,18 +1291,12 @@ def install(assume_yes, single_layout=False):
       continue
     commit_atomic(tmp, path)
     say("done", os.path.basename(path))
-  if link == "missing":
-    state["link"] = WIDGET
-    save_state(state)
-    os.makedirs(os.path.dirname(PLUGIN_LINK), exist_ok=True)
-    try:
-      os.symlink(WIDGET, PLUGIN_LINK)
+  if replace_widget:
+    if put_widget(state, link):
       say("done", "bar-widget-link")
-    except FileExistsError:
-      # Made by something else meanwhile: not ours, so --revert leaves it.
-      state["link"] = None
-      save_state(state)
-      say("other", "bar-widget-link", "something else appeared there; left as is")
+    else:
+      # Made or edited by something else meanwhile: not ours, so --revert leaves it.
+      say("other", "bar-widget-link", "something else is there now; left as is")
       failed = True
   run_rows, fcitx_name = [], None
   if group[0] == "missing":
@@ -1476,7 +1682,10 @@ def untracked_traces():
         continue
       if data is not None and trace_in(path, data):
         found.append(path)
-  if os.path.islink(PLUGIN_LINK) and os.path.realpath(PLUGIN_LINK) == os.path.realpath(WIDGET):
+  if os.path.islink(PLUGIN_LINK):
+    if os.path.realpath(PLUGIN_LINK) == os.path.realpath(WIDGET):
+      found.append(PLUGIN_LINK)
+  elif os.path.isdir(PLUGIN_LINK) and tree_digest(PLUGIN_LINK) == tree_digest(WIDGET):
     found.append(PLUGIN_LINK)
   return found
 
@@ -1558,21 +1767,13 @@ def revert():
       restored_hypr = restored_hypr or (done and path == BINDINGS)
   if input_kept:
     pass
-  elif state.get("link") and shell_uses_widget():
+  elif (state.get("link") or state.get("widget")) and shell_uses_widget():
     # SYS-270: the bar still lists the widget; without the link it would show
     # an empty slot. The link goes once shell.json no longer names it.
     say("kept", "bar-widget-link", "shell.json still uses the widget; link kept")
     clean = False
-  elif state.get("link"):
-    if os.path.islink(PLUGIN_LINK) and os.readlink(PLUGIN_LINK) == WIDGET:
-      os.unlink(PLUGIN_LINK)
-      say("removed", "bar-widget-link")
-      state["link"] = None
-    elif not os.path.lexists(PLUGIN_LINK):
-      state["link"] = None  # never made (an interrupted install), or removed
-    else:
-      say("changed", "bar-widget-link", "not our link any more; left as is")
-      clean = False
+  elif state.get("link") or state.get("widget"):
+    clean = remove_widget(state) and clean
   if state.get("fcitx") and input_kept:
     # SYS-268: Hyprland still keeps one layout; Fcitx's two stay until input.lua
     # is back, or nothing would switch layouts. The entry stays for a retry.
