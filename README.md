@@ -79,8 +79,8 @@ Arch-пакет — на странице [Releases](https://github.com/TebTengr
 файла выпуска (пакет и `.sha256`) в одну папку и запустите там:
 
 ```sh
-sha256sum -c rasklad-fcitx5-0.5.33-1-x86_64.pkg.tar.zst.sha256 &&
-  sudo pacman -U rasklad-fcitx5-0.5.33-1-x86_64.pkg.tar.zst &&
+sha256sum -c rasklad-fcitx5-0.5.34-1-x86_64.pkg.tar.zst.sha256 &&
+  sudo pacman -U rasklad-fcitx5-0.5.34-1-x86_64.pkg.tar.zst &&
   fcitx5 -rd &&                                    # перезапустить Fcitx
   rasklad-setup --install &&                       # подключить к рабочему столу
   rasklad-settings                                 # окно настроек: включите «Rasklad включён»
