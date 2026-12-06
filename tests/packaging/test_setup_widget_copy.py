@@ -434,6 +434,50 @@ class WidgetCopy(Base):
         self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
         self.assertIsNone(self.setup.load_state()['trash'])
 
+    # --- fifth review round ----------------------------------------------------
+
+    def test_edited_copy_goes_back_when_the_new_one_vanished(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        (self.package / 'RaskladLayout.qml').write_text('// widget 2\n')
+        (self.plugin / 'RaskladLayout.qml').write_text('// my edit\n')
+        # Edited, so --check calls it other and --install would not touch it;
+        # drive the swap directly, as a run that raced the edit would.
+        swap = self.setup.renameat2
+        calls = []
+
+        def vanishing(old, new, flags, *dirs):
+            calls.append(flags)
+            swap(old, new, flags, *dirs)
+            if len(calls) == 1:  # after the exchange: the new copy disappears
+                shutil.rmtree(new)
+        self.setup.renameat2 = vanishing
+        state = self.setup.load_state()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(self.setup.put_widget(state, 'outdated'))
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
+        self.assertEqual(self.beside(), ['rasklad.layout'])
+
+    def test_a_copy_cut_short_leaves_nothing_behind(self):
+        real_fdopen = os.fdopen
+        writes = []
+
+        def full_disk(fd, *args, **kw):
+            f = real_fdopen(fd, *args, **kw)
+            if 'w' in (args[0] if args else kw.get('mode', '')):
+                writes.append(1)
+                if len(writes) == 2:
+                    def write(data):
+                        raise OSError(28, 'No space left on device')
+                    f.write = write
+            return f
+        self.setup.os.fdopen = full_disk
+        try:
+            with self.assertRaises(OSError):
+                self.setup.copy_widget()
+        finally:
+            self.setup.os.fdopen = real_fdopen
+        self.assertEqual(self.beside(), [])
+
     # --- state ----------------------------------------------------------------
 
     def test_state_rejects_bad_widget_records(self):

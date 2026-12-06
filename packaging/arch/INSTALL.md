@@ -114,25 +114,28 @@ hunspell; подробности в подсказке и в окне настр
 `"id": "omarchy.keyboard-layout"` на `"id": "rasklad.layout"`):
 
 ```
-test -e ~/.config/omarchy/plugins/rasklad.layout ||
-  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
+mkdir ~/.config/omarchy/plugins/rasklad.layout &&
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout/. ~/.config/omarchy/plugins/rasklad.layout/
 ```
 
-Если папка `rasklad.layout` уже есть, команда ничего не копирует. Копия не
-обновляется вместе с пакетом. Проще поставить её через
-`rasklad-setup --install`: тогда обновление и откат делает он, а изменённую вами
-копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не считает;
-ссылку от прежней инструкции (`ln -s`) он заменяет копией.
-Чтобы обновить её вручную, не копируйте поверх: если вы меняли файлы копии,
-сначала сохраните их отдельно, затем удалите старую копию и скопируйте заново:
+Если папка `rasklad.layout` уже есть, `mkdir` откажет и ничего не скопируется.
+Копия не обновляется вместе с пакетом. Проще поставить её через
+`rasklad-setup --install`: тогда обновление и откат делает он, а изменённую
+вами копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не
+считает; ссылку от прежней инструкции (`ln -s`) он заменяет копией.
+
+Обновить ручную копию: отложить старую в скрытую папку (Omarchy такие не
+загружает) и скопировать заново.
 
 ```
-rm -r ~/.config/omarchy/plugins/rasklad.layout &&
-  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
+mv -T ~/.config/omarchy/plugins/rasklad.layout ~/.config/omarchy/plugins/.rasklad.layout.old &&
+  mkdir ~/.config/omarchy/plugins/rasklad.layout &&
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout/. ~/.config/omarchy/plugins/rasklad.layout/
 ```
 
-Откат — вернуть прежний id в `shell.json` и удалить
-`~/.config/omarchy/plugins/rasklad.layout`.
+`mv -T` откажет, если `.rasklad.layout.old` уже есть. Откат — вернуть прежний
+id в `shell.json` и так же отложить папку `rasklad.layout`. Отложенную папку
+удалите сами, когда убедитесь, что ваших правок в ней нет.
 
 - **Автоматически в конце слова** (пробел, знак препинания, Enter, Tab). Слово,
   набранное не в той раскладке, заменяется:

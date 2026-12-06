@@ -805,6 +805,7 @@ def copy_widget():
   tmp = tempfile.mkdtemp(prefix=".rasklad.layout.", dir=plugins)
   info = os.lstat(tmp)
   made = {"dev": info.st_dev, "ino": info.st_ino, "dirs": [], "files": {}}
+  writing = None
   try:
     for rel in want["dirs"]:
       os.mkdir(os.path.join(tmp, rel), 0o755)
@@ -814,18 +815,26 @@ def copy_widget():
       if data is None or sha(data) != digest:
         raise Refused("the packaged widget changed while it was copied; run again")
       fd = os.open(os.path.join(tmp, rel), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
-      made["files"][rel] = digest
+      writing = rel
       with os.fdopen(fd, "wb") as f:
         f.write(data)
         f.flush()
         os.fchmod(f.fileno(), 0o644)
         os.fsync(f.fileno())
+      made["files"][rel] = digest
+      writing = None
     os.chmod(tmp, 0o755)
     rec = record_of(tmp)
     if not same_content(rec, want) or not same_folder(rec, dict(made, dirs=sorted(made["dirs"]))):
       raise Refused("the widget copy changed while it was made; run again")
   except BaseException:
-    remove_folder(tmp, made)
+    if writing:
+      try:
+        os.unlink(os.path.join(tmp, writing))  # made by this run, cut short (a full disk)
+      except OSError:
+        pass
+    if not remove_folder(tmp, made):
+      say("kept", "bar-widget-link", "an unfinished copy; left at %s" % tmp)
     raise
   return tmp, rec
 
@@ -915,12 +924,16 @@ def put_widget(state, before):
       # One atomic exchange: the hidden name now holds what was there.
       renameat2(tmp, PLUGIN_LINK, RENAME_EXCHANGE)
       if not outgoing_is_ours(state, tmp, any_link=True):
-        renameat2(tmp, PLUGIN_LINK, RENAME_EXCHANGE)  # back, untouched
+        try:
+          renameat2(tmp, PLUGIN_LINK, RENAME_EXCHANGE)  # back, untouched
+        except FileNotFoundError:
+          renameat2(tmp, PLUGIN_LINK, RENAME_NOREPLACE)  # our copy vanished meanwhile: back alone
         raise FileExistsError(errno.EEXIST, "not ours", PLUGIN_LINK)
   except OSError as e:
     if e.errno not in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOENT):
       raise
-    remove_folder(tmp, rec)
+    if not remove_folder(tmp, rec):
+      say("kept", "bar-widget-link", "not Rasklad's copy; left at %s" % tmp)
     state["pending"] = None
     save_state(state)
     return False
