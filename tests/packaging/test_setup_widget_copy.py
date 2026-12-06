@@ -239,8 +239,12 @@ class WidgetCopy(Base):
 
     def test_revert_keeps_an_identical_folder_the_user_put_there(self):
         self.assertEqual(self.install(self.fake)[0], 0)
+        # Same bytes, another folder: made while ours still exists, so it cannot
+        # get our inode number back (a file system may reuse a freed one).
+        mine = self.plugin.parent / 'mine'
+        shutil.copytree(self.package, mine)
         shutil.rmtree(self.plugin)
-        shutil.copytree(self.package, self.plugin)  # same bytes, another folder
+        mine.rename(self.plugin)
         code, out = self.revert()
         self.assertEqual(code, 1)
         self.assertRegex(out, r'changed\s+bar-widget-link')

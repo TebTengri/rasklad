@@ -700,7 +700,9 @@ def same_content(a, b):
 def same_folder(a, b):
   # The inode, not the device: Btrfs gives a subvolume a new anonymous device
   # number after a reboot. Everything compared lives in one plugins folder, so
-  # on one file system, where the inode number names the folder.
+  # on one file system, where the inode number names the folder. A folder made
+  # later that gets a freed inode number back and holds exactly the recorded
+  # contents counts as ours: removing it loses nothing beyond the package files.
   return same_content(a, b) and a["ino"] == b["ino"]
 
 
