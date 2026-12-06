@@ -114,18 +114,21 @@ hunspell; подробности в подсказке и в окне настр
 `"id": "omarchy.keyboard-layout"` на `"id": "rasklad.layout"`):
 
 ```
-cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
+test -e ~/.config/omarchy/plugins/rasklad.layout ||
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
 ```
 
-Копия не обновляется вместе с пакетом. Проще поставить её через
+Если папка `rasklad.layout` уже есть, команда ничего не копирует. Копия не
+обновляется вместе с пакетом. Проще поставить её через
 `rasklad-setup --install`: тогда обновление и откат делает он, а изменённую вами
-копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не считает.
+копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не считает;
+ссылку от прежней инструкции (`ln -s`) он заменяет копией.
 Чтобы обновить её вручную, не копируйте поверх: если вы меняли файлы копии,
 сначала сохраните их отдельно, затем удалите старую копию и скопируйте заново:
 
 ```
-rm -r ~/.config/omarchy/plugins/rasklad.layout
-cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
+rm -r ~/.config/omarchy/plugins/rasklad.layout &&
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
 ```
 
 Откат — вернуть прежний id в `shell.json` и удалить

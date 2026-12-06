@@ -253,12 +253,20 @@ class WidgetCopy(Base):
         self.assertEqual(code, 1)
         self.assertTrue((self.plugin / 'notes').is_dir())
 
-    def test_file_added_while_removing_survives(self):
+    def test_nothing_is_removed_from_a_folder_with_an_added_file(self):
         self.assertEqual(self.install(self.fake)[0], 0)
         rec = self.setup.load_state()['widget']
-        (self.plugin / 'late.txt').write_text('mine')  # after the last check
+        (self.plugin / 'late.txt').write_text('mine')
         self.assertFalse(self.setup.remove_folder(str(self.plugin), rec))
-        self.assertEqual(sorted(os.listdir(self.plugin)), ['late.txt'])
+        self.assertEqual(sorted(os.listdir(self.plugin)), ['RaskladLayout.qml', 'i18n', 'late.txt', 'manifest.json'])
+
+    def test_a_removal_that_stopped_midway_is_finished(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        rec = self.setup.load_state()['widget']
+        (self.plugin / 'manifest.json').unlink()  # removed before the stop
+        (self.plugin / 'i18n' / 'en.json').unlink()
+        self.assertTrue(self.setup.remove_folder(str(self.plugin), rec))
+        self.assertFalse(self.plugin.exists())
 
     def test_revert_keeps_the_copy_while_the_bar_uses_it(self):
         self.assertEqual(self.install(self.fake)[0], 0)
@@ -346,12 +354,12 @@ class WidgetCopy(Base):
         self.assertEqual(self.beside(), ['rasklad.layout'])
         self.assertIsNone(self.setup.load_state()['pending'])
 
-    def test_a_file_that_no_longer_matches_stays_under_its_name(self):
+    def test_a_folder_with_an_edited_file_is_left_whole(self):
         self.assertEqual(self.install(self.fake)[0], 0)
         rec = self.setup.load_state()['widget']
         (self.plugin / 'RaskladLayout.qml').write_text('// saved over\n')
         self.assertFalse(self.setup.remove_folder(str(self.plugin), rec))
-        self.assertEqual(sorted(os.listdir(self.plugin)), ['RaskladLayout.qml'])
+        self.assertEqual(sorted(os.listdir(self.plugin)), ['RaskladLayout.qml', 'i18n', 'manifest.json'])
         self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// saved over\n')
 
     def test_pending_survives_a_config_path_with_a_dot(self):
@@ -386,25 +394,45 @@ class WidgetCopy(Base):
         self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
         self.assertEqual(self.beside(), ['rasklad.layout'])
 
-    def test_a_file_moved_aside_before_a_crash_is_settled_later(self):
-        self.assertEqual(self.install(self.fake)[0], 0)
-        rec = self.setup.load_state()['widget']
-        name = 'RaskladLayout.qml'
-        aside = '.rasklad-rm.' + self.setup.sha(name.encode())[:16]
-        os.rename(self.plugin / name, self.plugin / aside)  # the move happened, then the crash
-        self.assertTrue(self.setup.remove_folder(str(self.plugin), rec))
-        self.assertFalse(self.plugin.exists())
+    # --- fourth review round ---------------------------------------------------
 
-    def test_an_edited_file_moved_aside_before_a_crash_goes_back(self):
+    def test_a_link_made_by_hand_is_replaced_by_a_copy(self):
+        # The old INSTALL.md: ln -s, no record of rasklad-setup at all.
+        self.plugin.parent.mkdir(parents=True, exist_ok=True)
+        self.plugin.symlink_to(self.package)
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a link from an older Rasklad')
+        code, out = self.install(self.fake)
+        self.assertEqual(code, 0, out)
+        self.assert_our_copy()
+
+    def test_revert_leaves_a_link_it_did_not_make(self):
+        self.plugin.parent.mkdir(parents=True, exist_ok=True)
+        self.plugin.symlink_to(self.package)
+        state = self.setup.new_state()
+        state['widget'] = {'dev': 1, 'ino': 2, 'dirs': [], 'files': {'manifest.json': 'a' * 64}}
+        self.setup.save_state(state)
+        code, out = self.revert()
+        self.assertTrue(self.plugin.is_symlink())
+
+    def test_revert_puts_back_before_it_forgets(self):
         self.assertEqual(self.install(self.fake)[0], 0)
-        rec = self.setup.load_state()['widget']
-        name = 'RaskladLayout.qml'
-        aside = '.rasklad-rm.' + self.setup.sha(name.encode())[:16]
-        (self.plugin / name).write_text('// my edit\n')
-        os.rename(self.plugin / name, self.plugin / aside)
-        self.assertFalse(self.setup.remove_folder(str(self.plugin), rec))
-        self.assertEqual(os.listdir(self.plugin), [name])
-        self.assertEqual((self.plugin / name).read_text(), '// my edit\n')
+        swap = self.setup.renameat2
+        calls = []
+
+        def edit_on_move(old, new, flags, *dirs):
+            calls.append(new)
+            if len(calls) == 1:
+                swap(old, new, flags, *dirs)
+                (Path(new) / 'RaskladLayout.qml').write_text('// my edit\n')
+                return
+            # Putting it back: the trash entry must still be there.
+            self.assertIsNotNone(self.setup.load_state()['trash'])
+            swap(old, new, flags, *dirs)
+        self.setup.renameat2 = edit_on_move
+        code, out = self.revert()
+        self.assertEqual(code, 1)
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
+        self.assertIsNone(self.setup.load_state()['trash'])
 
     # --- state ----------------------------------------------------------------
 
