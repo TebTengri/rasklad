@@ -59,8 +59,11 @@ rasklad-setup --revert    # убирает то, что изменил --install
   принимает пароль только латиницей. Шаг предлагается, только если у Hyprland
   ровно `us` и `ru` (или `us` с переключателем); раскладки вроде `kz` он не
   трогает, а записывает `input.lua` только после того, как в Fcitx есть обе;
-- ссылка на виджет в `~/.config/omarchy/plugins/` и его id вместо
-  `omarchy.keyboard-layout` в `~/.config/omarchy/shell.json`;
+- копия виджета в `~/.config/omarchy/plugins/rasklad.layout` (Omarchy 4.6
+  не загружает плагины-ссылки) и его id вместо `omarchy.keyboard-layout` в
+  `~/.config/omarchy/shell.json`. После обновления пакета `--check` покажет
+  виджет как `missing`, а `--install` обновит копию. Ссылку от прежней версии
+  `--install` заменяет копией. Чужую или изменённую вами папку не трогает;
 - `keyboard-us` и `keyboard-ru` в текущей группе Fcitx.
 
 Перед изменением каждый файл копируется (`*.rasklad.bak` рядом и копия в
@@ -105,15 +108,34 @@ if found then found:close(); dofile(rasklad) end
 hunspell; подробности в подсказке и в окне настроек). Левый клик переключает
 раскладку, средний ставит автоисправление на паузу и снимает с неё (у
 выключенного Rasklad ничего не делает), правый
-открывает настройки Rasklad. Установка — ссылка из своих плагинов (так
-виджет обновляется вместе с пакетом) и замена в панели вместо `omarchy.keyboard-layout` (в `~/.config/omarchy/shell.json`
-заменить `"id": "omarchy.keyboard-layout"` на `"id": "rasklad.layout"`):
+открывает настройки Rasklad. Установка — копия виджета в свои плагины
+(Omarchy 4.6 не загружает плагин-ссылку) и замена в панели вместо
+`omarchy.keyboard-layout` (в `~/.config/omarchy/shell.json` заменить
+`"id": "omarchy.keyboard-layout"` на `"id": "rasklad.layout"`):
 
 ```
-ln -s /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/rasklad.layout
+mkdir ~/.config/omarchy/plugins/rasklad.layout &&
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout/. ~/.config/omarchy/plugins/rasklad.layout/
 ```
 
-Откат — вернуть прежний id в `shell.json`.
+Если папка `rasklad.layout` уже есть, `mkdir` откажет и ничего не скопируется.
+Копия не обновляется вместе с пакетом. Проще поставить её через
+`rasklad-setup --install`: тогда обновление и откат делает он, а изменённую
+вами копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не
+считает; ссылку от прежней инструкции (`ln -s`) он заменяет копией.
+
+Обновить ручную копию: отложить старую в скрытую папку (Omarchy такие не
+загружает) и скопировать заново.
+
+```
+mv --update=none-fail -T ~/.config/omarchy/plugins/rasklad.layout ~/.config/omarchy/plugins/.rasklad.layout.old &&
+  mkdir ~/.config/omarchy/plugins/rasklad.layout &&
+  cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout/. ~/.config/omarchy/plugins/rasklad.layout/
+```
+
+`mv --update=none-fail` откажет, если `.rasklad.layout.old` уже есть. Откат — вернуть прежний
+id в `shell.json` и так же отложить папку `rasklad.layout`. Отложенную папку
+удалите сами, когда убедитесь, что ваших правок в ней нет.
 
 - **Автоматически в конце слова** (пробел, знак препинания, Enter, Tab). Слово,
   набранное не в той раскладке, заменяется:

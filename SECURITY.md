@@ -99,7 +99,9 @@ Fcitx имя текущего метода ввода раз в полсекун
 `rasklad-layout-toggle`, `rasklad-pause-toggle` и `rasklad-settings`.
 
 **`rasklad-setup`** меняет только `~/.config/hypr/bindings.lua`,
-`~/.config/hypr/input.lua`, `~/.config/omarchy/shell.json`, ссылку на виджет и
+`~/.config/hypr/input.lua`, `~/.config/omarchy/shell.json`, копию виджета
+`~/.config/omarchy/plugins/rasklad.layout` (без ссылок внутри; `--revert` удаляет её,
+только если содержимое не менялось) и
 группу методов ввода Fcitx, а также пишет свой журнал
 `~/.local/state/rasklad-setup/state.json` и файл блокировки и вызывает
 `hyprctl reload`:
