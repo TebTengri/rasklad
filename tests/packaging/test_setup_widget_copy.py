@@ -282,6 +282,89 @@ class WidgetCopy(Base):
         (self.plugin / 'link').symlink_to('/etc/hostname')
         self.assertNotIn(str(self.plugin), self.setup.untracked_traces())
 
+    # --- second review round ---------------------------------------------------
+
+    def hand_copy(self):
+        self.plugin.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(self.package, self.plugin)
+        state = self.setup.new_state()
+        state['link'] = self.setup.WIDGET
+        self.setup.save_state(state)
+
+    def test_hand_made_copy_is_offered_and_a_no_keeps_it_unclaimed(self):
+        self.hand_copy()
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy made by hand')
+        self.setup.input = lambda prompt='': 'n'
+        isatty = sys.stdin.isatty
+        sys.stdin.isatty = lambda: True
+        try:
+            code, out = self.quiet(self.setup.install, False)
+        finally:
+            sys.stdin.isatty = isatty
+        self.assertEqual(code, 0, out)
+        self.assertIn('let Rasklad manage', out)
+        self.assertIsNone(self.setup.load_state()['widget'])
+        code, out = self.revert()  # the old link record never lets it remove the folder
+        self.assertTrue((self.plugin / 'manifest.json').exists())
+
+    def test_crash_in_the_middle_of_revert_is_settled_by_the_next_revert(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        swap = self.setup.renameat2
+
+        def dying(old, new, flags, *dirs):
+            swap(old, new, flags, *dirs)
+            raise Crash()
+        self.setup.renameat2 = dying
+        with self.assertRaises(Crash):
+            self.revert()
+        self.setup.renameat2 = swap
+        self.assertIsNotNone(self.setup.load_state()['trash'])
+        code, out = self.revert()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.beside(), [])  # the hidden copy is gone too
+
+    def test_crash_after_exchanging_out_an_edited_copy_puts_it_back(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        (self.package / 'RaskladLayout.qml').write_text('// widget 2\n')
+        made, swap = self.setup.copy_widget, self.setup.renameat2
+
+        def editing():
+            result = made()
+            (self.plugin / 'RaskladLayout.qml').write_text('// my edit\n')
+            return result
+
+        def dying(old, new, flags, *dirs):
+            swap(old, new, flags, *dirs)
+            raise Crash()
+        self.setup.copy_widget, self.setup.renameat2 = editing, dying
+        with self.assertRaises(Crash):
+            self.install(self.fake)
+        self.setup.copy_widget, self.setup.renameat2 = made, swap
+        code, out = self.install(self.fake)  # recovery runs first
+        self.assertIn('put back', out)
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
+        self.assertEqual(self.beside(), ['rasklad.layout'])
+        self.assertIsNone(self.setup.load_state()['pending'])
+
+    def test_a_file_that_no_longer_matches_stays_under_its_name(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        rec = self.setup.load_state()['widget']
+        (self.plugin / 'RaskladLayout.qml').write_text('// saved over\n')
+        self.assertFalse(self.setup.remove_folder(str(self.plugin), rec))
+        self.assertEqual(sorted(os.listdir(self.plugin)), ['RaskladLayout.qml'])
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// saved over\n')
+
+    def test_pending_survives_a_config_path_with_a_dot(self):
+        dotted = str(self.plugin.parent.parent.parent) + '/./config'
+        os.environ['XDG_CONFIG_HOME'] = dotted
+        setup = load_setup(self.tmp.name)
+        os.environ['XDG_CONFIG_HOME'] = dotted  # load_setup sets its own
+        setup.PLUGIN_LINK = os.path.join(dotted, 'omarchy', 'plugins', 'rasklad.layout')
+        setup.WIDGET = str(self.package)
+        tmp, rec = setup.copy_widget()
+        self.assertTrue(setup.valid_record(dict(rec, path=tmp), pending=True))
+        setup.remove_folder(tmp, rec)
+
     # --- state ----------------------------------------------------------------
 
     def test_state_rejects_bad_widget_records(self):

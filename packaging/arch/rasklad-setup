@@ -181,7 +181,7 @@ def lock_state():
 
 
 def new_state():
-  return {"version": 1, "files": {}, "link": None, "widget": None, "pending": None, "fcitx": None}
+  return {"version": 1, "files": {}, "link": None, "widget": None, "pending": None, "trash": None, "fcitx": None}
 
 
 def load_state():
@@ -196,7 +196,7 @@ def load_state():
     raise Refused("unknown state file: %s" % STATE_FILE)
   # Only paths this tool itself would ever record are trusted.
   bad = Refused("unexpected entry in the state file: %s" % STATE_FILE)
-  if set(state) - {"version", "files", "link", "widget", "pending", "fcitx", "await_hypr", "hypr_layout", "input_block"} or \
+  if set(state) - {"version", "files", "link", "widget", "pending", "trash", "fcitx", "await_hypr", "hypr_layout", "input_block"} or \
      not isinstance(state.get("files"), dict):
     raise bad
   if not isinstance(state.get("await_hypr", False), bool):
@@ -219,7 +219,10 @@ def load_state():
   # field is from before); their names are what --revert may remove.
   if state.get("widget") is not None and not valid_record(state["widget"]):
     raise bad
-  if state.get("pending") is not None and not valid_record(state["pending"], pending=True):
+  if state.get("pending") is not None and not (
+      valid_record(state["pending"], pending=True) and "link" not in state["pending"]):
+    raise bad
+  if state.get("trash") is not None and not valid_record(state["trash"], pending=True):
     raise bad
   saved = state.get("fcitx")
   items = lambda v: isinstance(v, list) and all(
@@ -606,8 +609,10 @@ def shell_plan(data=None):
 # while it is the very folder --install made (its device and inode, recorded)
 # with exactly the recorded folders and file contents. Nothing is ever removed
 # recursively: only recorded files that still hold the recorded contents, then
-# folders that are empty. Every swap is one renameat2 call (no replace, or an
-# exchange), recorded in state.json before it happens.
+# folders that are empty; a file is first moved to a fresh hidden name and
+# checked there. Every swap is one renameat2 call (no replace, or an exchange),
+# recorded in state.json before it happens ("pending" for a new copy, "trash"
+# for what is being removed) and settled by the next run if it stops midway.
 WIDGET_MAX_FILES = 64
 WIDGET_MAX_BYTES = 1 << 20
 REL_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
@@ -620,13 +625,13 @@ RENAME_EXCHANGE = 2
 _LIBC = []
 
 
-def renameat2(old, new, flags):
+def renameat2(old, new, flags, old_dir=-100, new_dir=-100):
+  """renameat2(2); -100 is AT_FDCWD."""
   if not _LIBC:
     libc = ctypes.CDLL(None, use_errno=True)
     libc.renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     _LIBC.append(libc)
-  at_fdcwd = -100
-  if _LIBC[0].renameat2(at_fdcwd, os.fsencode(old), at_fdcwd, os.fsencode(new), flags) != 0:
+  if _LIBC[0].renameat2(old_dir, os.fsencode(old), new_dir, os.fsencode(new), flags) != 0:
     err = ctypes.get_errno()
     if err in (errno.EINVAL, errno.ENOSYS):
       raise Refused("this file system cannot swap folders atomically: %s" % os.path.dirname(new))
@@ -700,7 +705,15 @@ def plain_record(rec):
   return {k: rec[k] for k in ("dev", "ino", "dirs", "files")}
 
 
+def hidden_path_ok(path):
+  return isinstance(path, str) and os.path.isabs(path) and \
+    os.path.dirname(os.path.abspath(path)) == os.path.abspath(os.path.dirname(PLUGIN_LINK)) and \
+    HIDDEN_RE.fullmatch(os.path.basename(path)) is not None
+
+
 def valid_record(rec, pending=False):
+  if pending and isinstance(rec, dict) and set(rec) == {"path", "link"}:
+    return rec["link"] is True and hidden_path_ok(rec["path"])  # our old link, moved aside
   keys = {"dev", "ino", "dirs", "files"} | ({"path"} if pending else set())
   return isinstance(rec, dict) and set(rec) == keys and \
     all(type(rec[k]) is int and rec[k] >= 0 for k in ("dev", "ino")) and \
@@ -708,8 +721,7 @@ def valid_record(rec, pending=False):
     isinstance(rec["files"], dict) and bool(rec["files"]) and \
     all(isinstance(k, str) and REL_RE.fullmatch(k) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
         for k, v in rec["files"].items()) and \
-    (not pending or (isinstance(rec["path"], str) and os.path.dirname(rec["path"]) == os.path.dirname(PLUGIN_LINK)
-                     and HIDDEN_RE.fullmatch(os.path.basename(rec["path"])) is not None))
+    (not pending or hidden_path_ok(rec["path"]))
 
 
 def _open_parent(root_fd, rel):
@@ -730,8 +742,9 @@ def _open_parent(root_fd, rel):
 
 def remove_folder(path, rec):
   """Remove what the record lists and nothing else: a file only while it still
-  holds the recorded contents, a folder only once empty. True when the folder
-  itself is gone; anything added to it stays, and so does the folder."""
+  holds the recorded contents, a folder only once empty (an empty folder holds
+  nothing to lose). True when the folder itself is gone; anything added to it
+  stays, and so does the folder."""
   try:
     root = os.open(path, DIR_FLAGS)
   except FileNotFoundError:
@@ -747,13 +760,27 @@ def remove_folder(path, rec):
       if parent is None:
         continue
       name = os.path.basename(rel)
+      aside = ".rasklad-rm." + os.urandom(8).hex()
       try:
-        with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=parent), "rb") as f:
-          ok = stat.S_ISREG(os.fstat(f.fileno()).st_mode) and sha(f.read(WIDGET_MAX_BYTES + 1)) == digest
-        if ok:
-          os.unlink(name, dir_fd=parent)
+        # Moved first, then checked under a name nobody else uses: a file saved
+        # over it meanwhile is never the one removed.
+        renameat2(name, aside, RENAME_NOREPLACE, parent, parent)
       except OSError:
-        pass
+        if parent != root:
+          os.close(parent)
+        continue
+      try:
+        with os.fdopen(os.open(aside, FILE_FLAGS, dir_fd=parent), "rb") as f:
+          ok = stat.S_ISREG(os.fstat(f.fileno()).st_mode) and sha(f.read(WIDGET_MAX_BYTES + 1)) == digest
+      except OSError:
+        ok = False
+      try:
+        if ok:
+          os.unlink(aside, dir_fd=parent)
+        else:
+          renameat2(aside, name, RENAME_NOREPLACE, parent, parent)  # back, untouched
+      except OSError:
+        pass  # kept under the hidden name; the folder then stays
       finally:
         if parent != root:
           os.close(parent)
@@ -779,13 +806,6 @@ def remove_folder(path, rec):
     return False
 
 
-def recorded_widget():
-  try:
-    return load_state().get("widget")
-  except Refused:
-    return None
-
-
 def link_state():
   """ok: the installed package's widget is there as a plain copy. old-link: the
   symlink an earlier version made. outdated: our copy of an older package.
@@ -798,9 +818,15 @@ def link_state():
   have = record_of(PLUGIN_LINK)
   if have is None:
     return "other"
+  try:
+    state = load_state()
+  except Refused:
+    state = new_state()
   if same_content(have, record_of(WIDGET)):
-    return "ok"
-  return "outdated" if same_folder(have, recorded_widget()) else "other"
+    # A copy made by hand in place of our old link: ours only once --install
+    # asks and the user agrees.
+    return "hand-copy" if state.get("link") and not state.get("widget") else "ok"
+  return "outdated" if same_folder(have, state.get("widget")) else "other"
 
 
 def copy_widget():
@@ -839,23 +865,66 @@ def copy_widget():
   return tmp, rec
 
 
+def empty_trash(state):
+  """Remove what state.json "trash" names: our old link, or our old copy (only
+  what the record lists). Anything else there stays and is reported."""
+  trash = state.get("trash")
+  if not trash:
+    return True
+  path, done = trash["path"], True
+  if trash.get("link"):
+    if os.path.islink(path) and os.readlink(path) == WIDGET:
+      os.unlink(path)
+    elif os.path.lexists(path):
+      done = False
+  elif not remove_folder(path, trash):
+    done = False
+  if not done:
+    say("kept", "bar-widget-link", "not all of it was Rasklad's; left at %s" % path)
+  state["trash"] = None
+  save_state(state)
+  return done
+
+
+def finish_swap(state, rec, spot):
+  """The new copy is in place and what came out (now at spot) was checked to be
+  ours: record the new copy, then remove the old one as recorded trash."""
+  old = state.get("widget")
+  if os.path.islink(spot):
+    trash = {"path": spot, "link": True}
+  elif os.path.lexists(spot) and old:
+    trash = dict(old, path=spot)
+  else:
+    trash = None
+  state["widget"], state["link"], state["pending"], state["trash"] = plain_record(rec), None, None, trash
+  save_state(state)
+  empty_trash(state)
+
+
+def outgoing_is_ours(state, spot):
+  if os.path.islink(spot):
+    return bool(state.get("link")) and os.readlink(spot) == WIDGET
+  return same_folder(record_of(spot), state.get("widget"))
+
+
 def recover_widget(state):
-  """After a run that stopped between recording and finishing a swap: settle
-  what is where, from the record alone."""
+  """After a run that stopped midway: settle every recorded step the way the
+  run itself would have."""
+  empty_trash(state)
   pending = state.get("pending")
   if not pending:
     return
   spot = pending["path"]
   if same_folder(record_of(PLUGIN_LINK), pending):
-    # The new copy is in place: what was swapped out sits at the hidden name.
-    old = state.get("widget")
-    if os.path.islink(spot) and state.get("link") and os.readlink(spot) == WIDGET:
-      os.unlink(spot)
-    elif old and same_folder(record_of(spot), old):
-      remove_folder(spot, old)
-    state["widget"], state["link"] = plain_record(pending), None
-  elif same_folder(record_of(spot), pending):
-    remove_folder(spot, pending)  # never put in place
+    if not os.path.lexists(spot) or outgoing_is_ours(state, spot):
+      finish_swap(state, pending, spot)
+      return
+    # What came out is not ours (edited or replaced before the swap): put it
+    # back, as the run would have, and drop the new copy.
+    renameat2(spot, PLUGIN_LINK, RENAME_EXCHANGE)
+    say("other", "bar-widget-link", "changed while it was replaced; put back")
+  if same_folder(record_of(spot), pending):
+    remove_folder(spot, pending)  # our copy that never went in
   state["pending"] = None
   save_state(state)
 
@@ -872,11 +941,7 @@ def put_widget(state, before):
     else:
       # One atomic exchange: the hidden name now holds what was there.
       renameat2(tmp, PLUGIN_LINK, RENAME_EXCHANGE)
-      if before == "old-link":
-        mine = os.path.islink(tmp) and os.readlink(tmp) == WIDGET
-      else:
-        mine = same_folder(record_of(tmp), state.get("widget"))
-      if not mine:
+      if not outgoing_is_ours(state, tmp):
         renameat2(tmp, PLUGIN_LINK, RENAME_EXCHANGE)  # back, untouched
         raise FileExistsError(errno.EEXIST, "not ours", PLUGIN_LINK)
   except OSError as e:
@@ -886,63 +951,51 @@ def put_widget(state, before):
     state["pending"] = None
     save_state(state)
     return False
-  old = state.get("widget")
-  state["widget"], state["pending"], state["link"] = plain_record(rec), None, None
-  if before == "old-link":
-    os.unlink(tmp)
-  elif before == "outdated" and not remove_folder(tmp, old):
-    say("kept", "bar-widget-link", "the old copy had other files in it; left at %s" % tmp)
-  save_state(state)
+  finish_swap(state, rec, tmp)
   return True
 
 
 def adopt_widget(state):
-  """A copy made by hand in place of our old link: recorded as ours from one
-  read, so the next package update finds it outdated instead of someone else's."""
+  """The user agreed: the hand-made copy, read once, is recorded as ours."""
   have = record_of(PLUGIN_LINK)
-  if same_content(have, record_of(WIDGET)):
-    state["widget"], state["link"] = have, None
-    save_state(state)
+  if not same_content(have, record_of(WIDGET)):
+    return False
+  state["widget"], state["link"] = have, None
+  save_state(state)
+  return True
 
 
 def remove_widget(state):
-  """--revert: take away only our link or our copy, moved aside atomically and
-  checked there. True when nothing of ours is left in its place."""
+  """--revert: take away only our link or our copy. It is recorded as trash,
+  moved aside atomically and checked there; anything not ours goes back."""
   if not os.path.lexists(PLUGIN_LINK):
     state["link"] = state["widget"] = None  # never made (an interrupted install), or removed
     return True
-  if os.path.islink(PLUGIN_LINK):
-    ours = bool(state.get("link")) and os.readlink(PLUGIN_LINK) == WIDGET
-  else:
-    ours = same_folder(record_of(PLUGIN_LINK), state.get("widget"))
-  if not ours:
+  if not outgoing_is_ours(state, PLUGIN_LINK):
     say("changed", "bar-widget-link", "not our link or copy any more (edited or replaced); left as is")
     return False
   spot = hidden_name()
+  link = os.path.islink(PLUGIN_LINK)
+  state["trash"] = {"path": spot, "link": True} if link else dict(state["widget"], path=spot)
+  save_state(state)
   try:
     renameat2(PLUGIN_LINK, spot, RENAME_NOREPLACE)
   except FileNotFoundError:
-    state["link"] = state["widget"] = None
+    state["link"] = state["widget"] = state["trash"] = None
     return True
-  if os.path.islink(spot):
-    mine = bool(state.get("link")) and os.readlink(spot) == WIDGET
-  else:
-    mine = same_folder(record_of(spot), state.get("widget"))
-  if not mine:
+  if not outgoing_is_ours(state, spot):
+    state["trash"] = None
+    save_state(state)
     try:
       renameat2(spot, PLUGIN_LINK, RENAME_NOREPLACE)
       say("changed", "bar-widget-link", "replaced while checking; left as is")
     except OSError:
       say("changed", "bar-widget-link", "replaced while checking; it is at %s" % spot)
     return False
-  if os.path.islink(spot):
-    os.unlink(spot)
-  elif not remove_folder(spot, state["widget"]):
-    state["link"] = state["widget"] = None
-    say("kept", "bar-widget-link", "other files were in the widget folder; left at %s" % spot)
+  state["link"] = state["widget"] = None
+  if not empty_trash(state):
     return False
   say("removed", "bar-widget-link")
-  state["link"] = state["widget"] = None
   return True
 
 
@@ -1017,6 +1070,8 @@ def check():
     report("missing", "bar-widget-link", "a link from an older Rasklad, which Omarchy 4.6 skips; run --install")
   elif link == "outdated":
     report("missing", "bar-widget-link", "the widget copy is from an older Rasklad package; run --install")
+  elif link == "hand-copy":
+    report("missing", "bar-widget-link", "a copy made by hand; run --install to let Rasklad manage it")
   elif link == "other":
     report("other", "bar-widget-link", "another folder or link named rasklad.layout; left as is")
   else:
@@ -1352,8 +1407,6 @@ def install(assume_yes, single_layout=False):
   link = link_state()
   if link == "other":
     say("other", "bar-widget-link", "something else is there; left as is")
-  elif link == "ok" and state.get("link"):
-    adopt_widget(state)
   bus = fcitx()
   live = bus["group"]() if bus else None
   group = fcitx_plan(bus, live)
@@ -1371,7 +1424,7 @@ def install(assume_yes, single_layout=False):
     save_state(state)
 
   replace_widget = link in ("missing", "old-link", "outdated")
-  main_steps = bool(changes) or replace_widget or group[0] == "missing"
+  main_steps = bool(changes) or replace_widget or link == "hand-copy" or group[0] == "missing"
   if not main_steps and not layout_change:
     if fault:
       print("Not everything is connected; see the lines above.")
@@ -1387,6 +1440,8 @@ def install(assume_yes, single_layout=False):
       print("~ replace the link %s with a copy of %s (Omarchy 4.6 skips links)" % (PLUGIN_LINK, WIDGET))
     elif link == "outdated":
       print("~ update the copy %s from %s" % (PLUGIN_LINK, WIDGET))
+    elif link == "hand-copy":
+      print("~ let Rasklad manage %s (a copy of the package made by hand): updates replace it, --revert removes it" % PLUGIN_LINK)
     if group[0] == "missing":
       print("+ Fcitx group %s: add %s" % (group[1][0], ", ".join(
         sorted(set(ids(group[1][3])) - set(ids(group[1][2]))))))
@@ -1442,6 +1497,12 @@ def install(assume_yes, single_layout=False):
       continue
     commit_atomic(tmp, path)
     say("done", os.path.basename(path))
+  if link == "hand-copy":
+    if adopt_widget(state):
+      say("done", "bar-widget-link")
+    else:
+      say("other", "bar-widget-link", "changed while waiting; left as is")
+      failed = True
   if replace_widget:
     if put_widget(state, link):
       say("done", "bar-widget-link")
