@@ -117,9 +117,19 @@ hunspell; подробности в подсказке и в окне настр
 cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
 ```
 
-Копия не обновляется вместе с пакетом: после обновления повторите команду
-(или `rasklad-setup --install`). Откат — вернуть прежний id в `shell.json` и
-удалить `~/.config/omarchy/plugins/rasklad.layout`.
+Копия не обновляется вместе с пакетом. Проще поставить её через
+`rasklad-setup --install`: тогда обновление и откат делает он, а изменённую вами
+копию не трогает. Копию, сделанную вручную, `rasklad-setup` своей не считает.
+Чтобы обновить её вручную, не копируйте поверх: если вы меняли файлы копии,
+сначала сохраните их отдельно, затем удалите старую копию и скопируйте заново:
+
+```
+rm -r ~/.config/omarchy/plugins/rasklad.layout
+cp -r /usr/share/rasklad-fcitx5/omarchy/rasklad.layout ~/.config/omarchy/plugins/
+```
+
+Откат — вернуть прежний id в `shell.json` и удалить
+`~/.config/omarchy/plugins/rasklad.layout`.
 
 - **Автоматически в конце слова** (пробел, знак препинания, Enter, Tab). Слово,
   набранное не в той раскладке, заменяется:

@@ -220,7 +220,7 @@ def load_state():
   if state.get("widget") is not None and not valid_record(state["widget"]):
     raise bad
   if state.get("pending") is not None and not (
-      valid_record(state["pending"], pending=True) and "link" not in state["pending"]):
+      valid_record(state["pending"], pending=True) and not {"link", "removing"} & set(state["pending"])):
     raise bad
   if state.get("trash") is not None and not valid_record(state["trash"], pending=True):
     raise bad
@@ -714,6 +714,10 @@ def hidden_path_ok(path):
 def valid_record(rec, pending=False):
   if pending and isinstance(rec, dict) and set(rec) == {"path", "link"}:
     return rec["link"] is True and hidden_path_ok(rec["path"])  # our old link, moved aside
+  if pending and isinstance(rec, dict) and "removing" in rec:
+    if rec["removing"] is not True:
+      return False
+    rec = {k: v for k, v in rec.items() if k != "removing"}
   keys = {"dev", "ino", "dirs", "files"} | ({"path"} if pending else set())
   return isinstance(rec, dict) and set(rec) == keys and \
     all(type(rec[k]) is int and rec[k] >= 0 for k in ("dev", "ino")) and \
@@ -760,11 +764,25 @@ def remove_folder(path, rec):
       if parent is None:
         continue
       name = os.path.basename(rel)
-      aside = ".rasklad-rm." + os.urandom(8).hex()
+      # Derived from the recorded name, so a run that stopped after the move
+      # finds it again here.
+      aside = ".rasklad-rm." + sha(rel.encode())[:16]
       try:
+        os.lstat(aside, dir_fd=parent)
+        left = True
+      except OSError:
+        left = False
+      try:
+        if left:
+          raise FileExistsError(errno.EEXIST, "moved aside earlier", aside)
         # Moved first, then checked under a name nobody else uses: a file saved
         # over it meanwhile is never the one removed.
         renameat2(name, aside, RENAME_NOREPLACE, parent, parent)
+      except FileExistsError:
+        if not left:  # something we did not put there: leave both
+          if parent != root:
+            os.close(parent)
+          continue
       except OSError:
         if parent != root:
           os.close(parent)
@@ -877,8 +895,24 @@ def empty_trash(state):
       os.unlink(path)
     elif os.path.lexists(path):
       done = False
-  elif not remove_folder(path, trash):
-    done = False
+  elif os.path.lexists(path) and not trash.get("removing"):
+    # Not started yet: only exactly our folder is taken apart. Anything else
+    # (edited after the last check) goes back in place if that is free.
+    if same_folder(record_of(path), trash):
+      trash["removing"] = True
+      save_state(state)
+      done = remove_folder(path, trash)
+    else:
+      try:
+        renameat2(path, PLUGIN_LINK, RENAME_NOREPLACE)
+        say("changed", "bar-widget-link", "edited while it was removed; put back")
+        state["trash"] = None
+        save_state(state)
+        return False
+      except OSError:
+        done = False
+  elif os.path.lexists(path):
+    done = remove_folder(path, trash)  # a removal that stopped midway
   if not done:
     say("kept", "bar-widget-link", "not all of it was Rasklad's; left at %s" % path)
   state["trash"] = None

@@ -365,6 +365,47 @@ class WidgetCopy(Base):
         self.assertTrue(setup.valid_record(dict(rec, path=tmp), pending=True))
         setup.remove_folder(tmp, rec)
 
+    # --- third review round ----------------------------------------------------
+
+    def test_interrupted_revert_puts_back_a_copy_edited_before_the_move(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        swap = self.setup.renameat2
+
+        def edit_then_die(old, new, flags, *dirs):
+            (self.plugin / 'RaskladLayout.qml').write_text('// my edit\n')  # after the first check
+            swap(old, new, flags, *dirs)
+            raise Crash()
+        self.setup.renameat2 = edit_then_die
+        with self.assertRaises(Crash):
+            self.revert()
+        self.setup.renameat2 = swap
+        code, out = self.revert()
+        self.assertIn('put back', out)
+        self.assertEqual(sorted(p.name for p in self.plugin.rglob('*')),
+                         ['RaskladLayout.qml', 'en.json', 'i18n', 'manifest.json', 'ru.json'])
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// my edit\n')
+        self.assertEqual(self.beside(), ['rasklad.layout'])
+
+    def test_a_file_moved_aside_before_a_crash_is_settled_later(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        rec = self.setup.load_state()['widget']
+        name = 'RaskladLayout.qml'
+        aside = '.rasklad-rm.' + self.setup.sha(name.encode())[:16]
+        os.rename(self.plugin / name, self.plugin / aside)  # the move happened, then the crash
+        self.assertTrue(self.setup.remove_folder(str(self.plugin), rec))
+        self.assertFalse(self.plugin.exists())
+
+    def test_an_edited_file_moved_aside_before_a_crash_goes_back(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        rec = self.setup.load_state()['widget']
+        name = 'RaskladLayout.qml'
+        aside = '.rasklad-rm.' + self.setup.sha(name.encode())[:16]
+        (self.plugin / name).write_text('// my edit\n')
+        os.rename(self.plugin / name, self.plugin / aside)
+        self.assertFalse(self.setup.remove_folder(str(self.plugin), rec))
+        self.assertEqual(os.listdir(self.plugin), [name])
+        self.assertEqual((self.plugin / name).read_text(), '// my edit\n')
+
     # --- state ----------------------------------------------------------------
 
     def test_state_rejects_bad_widget_records(self):
