@@ -566,7 +566,7 @@ ApplicationWindow {
                                             id: stateWhy
                                             readonly property string why: stateRow.modelData.state === "other" ? (stateRow.modelData.why || "") : ""
                                             visible: text !== ""
-                                            text: why === "link-taken" ? qsTr("Another file or link named rasklad.layout is in the Omarchy plugins folder; left as is.")
+                                            text: why === "link-taken" ? qsTr("Another folder, file or link named rasklad.layout is in the Omarchy plugins folder (or the widget copy was edited); left as is.")
                                                 : why === "symlink" ? qsTr("The settings file is a link (for example, to dotfiles); Rasklad does not change it.")
                                                 : why === "other-layouts" ? qsTr("Hyprland layouts are not exactly us and ru (or us is not a Latin variant); they are left as they are.")
                                                 : why === "edited" ? qsTr("You edited the Rasklad lines in input.lua; they are left as they are.")
