@@ -793,9 +793,10 @@ def link_state():
   except Refused:
     state = new_state()
   if same_content(have, record_of(WIDGET)):
-    # A copy made by hand in place of our old link: ours only once --install
-    # asks and the user agrees.
-    return "hand-copy" if state.get("link") and not state.get("widget") else "ok"
+    # Ours only if it is the folder we recorded. A copy made by hand (in place
+    # of our old link, or after the state was lost) becomes ours once --install
+    # asks and the user agrees; unrecorded, a package update could not replace it.
+    return "ok" if same_folder(have, state.get("widget")) else "hand-copy"
   return "outdated" if same_folder(have, state.get("widget")) else "other"
 
 
@@ -1092,7 +1093,7 @@ def check():
   elif link == "outdated":
     report("missing", "bar-widget-link", "the widget copy is from an older Rasklad package; run --install")
   elif link == "hand-copy":
-    report("missing", "bar-widget-link", "a copy made by hand; run --install to let Rasklad manage it")
+    report("missing", "bar-widget-link", "a copy Rasklad has no record of (made by hand?); run --install to let Rasklad manage it")
   elif link == "other":
     report("other", "bar-widget-link", "another folder or link named rasklad.layout; left as is")
   else:
@@ -1462,7 +1463,7 @@ def install(assume_yes, single_layout=False):
     elif link == "outdated":
       print("~ update the copy %s from %s" % (PLUGIN_LINK, WIDGET))
     elif link == "hand-copy":
-      print("~ let Rasklad manage %s (a copy of the package made by hand): updates replace it, --revert removes it" % PLUGIN_LINK)
+      print("~ let Rasklad manage %s (a copy of the package it has no record of): updates replace it, --revert removes it" % PLUGIN_LINK)
     if group[0] == "missing":
       print("+ Fcitx group %s: add %s" % (group[1][0], ", ".join(
         sorted(set(ids(group[1][3])) - set(ids(group[1][2]))))))
