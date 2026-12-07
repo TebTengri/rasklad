@@ -122,6 +122,48 @@ class WidgetCopy(Base):
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.lexists(self.plugin))
 
+    def answer_install(self, answer):
+        self.setup.input = lambda prompt='': answer
+        isatty = sys.stdin.isatty
+        sys.stdin.isatty = lambda: True
+        try:
+            return self.quiet(self.setup.install, False)
+        finally:
+            sys.stdin.isatty = isatty
+
+    def test_copy_with_no_state_is_offered_then_kept_up_to_date(self):
+        # SYS-296: the state was lost (or never written) and the folder equals
+        # the package. Shown as ok, it would never be recorded, and the first
+        # package update would leave it behind as someone else's folder.
+        self.plugin.parent.mkdir(parents=True)
+        shutil.copytree(self.package, self.plugin)
+        self.assertFalse(os.path.exists(self.setup.STATE_FILE))
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy Rasklad has no record of')
+        code, out = self.answer_install('n')
+        self.assertEqual(code, 0, out)
+        self.assertIn('let Rasklad manage', out)
+        self.assertIsNone(self.setup.load_state().get('widget'))
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy Rasklad has no record of')
+        code, out = self.answer_install('y')
+        self.assertEqual(code, 0, out)
+        self.assert_our_copy()
+        self.assertRegex(self.check(), r'ok\s+bar-widget-link')
+        (self.package / 'RaskladLayout.qml').write_text('// widget 2\n')  # pacman -Syu
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+the widget copy is from an older')
+        self.assertEqual(self.install(self.fake)[0], 0)
+        self.assertEqual((self.plugin / 'RaskladLayout.qml').read_text(), '// widget 2\n')
+        self.assert_our_copy()
+
+    def test_identical_copy_in_place_of_our_recorded_one_is_offered(self):
+        self.assertEqual(self.install(self.fake)[0], 0)
+        mine = self.plugin.parent / 'mine'  # made while ours exists: another inode
+        shutil.copytree(self.package, mine)
+        shutil.rmtree(self.plugin)
+        mine.rename(self.plugin)
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy Rasklad has no record of')
+        code, out = self.revert()  # not ours until the user agrees
+        self.assertTrue((self.plugin / 'manifest.json').exists())
+
     def test_someone_elses_folder_is_left_alone(self):
         self.plugin.mkdir(parents=True)
         (self.plugin / 'manifest.json').write_text('{"id": "mine"}\n')
@@ -305,7 +347,7 @@ class WidgetCopy(Base):
 
     def test_hand_made_copy_is_offered_and_a_no_keeps_it_unclaimed(self):
         self.hand_copy()
-        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy made by hand')
+        self.assertRegex(self.check(), r'missing\s+bar-widget-link\s+a copy Rasklad has no record of')
         self.setup.input = lambda prompt='': 'n'
         isatty = sys.stdin.isatty
         sys.stdin.isatty = lambda: True
